@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orbit Relay</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#110d23;color:#fff5e4}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#362059,transparent 65%);min-height:100vh}main{max-width:500px;margin:auto;padding:28px 18px;text-align:center}h1{font-size:clamp(2.6rem,11vw,4.4rem);letter-spacing:-.07em;margin:6px 0;color:#ffcb77;line-height:1}p{line-height:1.5}.muted{color:#dacde9}button{font:inherit;font-weight:700;min-height:48px;border:1px solid #8166a3;border-radius:13px;background:#291c42;color:inherit;padding:8px 16px;cursor:pointer}button:focus-visible{outline:3px solid #ffcb77;outline-offset:3px}button:disabled{opacity:.45;cursor:default}.primary{background:#ffcb77;color:#23142e;border-color:#ffcb77}.stats{display:flex;justify-content:space-around;margin:24px 0 14px;font-variant-numeric:tabular-nums}.stats strong{display:block;font-size:1.65rem}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:10px;background:#171028;border:1px solid #604b7b;border-radius:20px}.tile{aspect-ratio:1;padding:0;font-size:clamp(1.15rem,6vw,2.1rem)}.tile[aria-pressed=true]{background:#ffd78d;color:#2d1837;box-shadow:inset 0 0 0 3px #ffac55}.actions{display:flex;justify-content:center;gap:8px;flex-wrap:wrap}.message{min-height:3em;margin:12px 0}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+</style>
+<style>
+:root{background:#090b1c;color:#f7f4ff}
+body{background:radial-gradient(ellipse at 50% 0,#34215c 0,transparent 55%),radial-gradient(circle at 100% 35%,#0d3445 0,transparent 45%),#090b1c}
+main{padding-top:clamp(20px,5vh,42px)}
+h1{color:#ffdc92;text-shadow:0 0 30px #ffc67345;margin:10px 0 12px}
+.grid{background:#11132bd9;border-color:#5b5582;box-shadow:0 12px 34px #05061480}
+.grid[hidden]{display:none}
+.tile{background:linear-gradient(145deg,#343365,#222044);border-color:#6864a1;box-shadow:inset 0 1px #ffffff20;transition:background .15s,transform .15s}
+.tile:active:not(:disabled){transform:scale(.94)}
+.tile[aria-pressed=true]{background:#9ff5e4;color:#092e39;box-shadow:inset 0 0 0 3px #44cdbd}
+.tile:disabled{opacity:.48}
+.stats>div{min-width:20%;padding:6px 4px;border-radius:12px;background:#11132bd9;color:#dacde9}
+.stats strong{color:#f7f4ff}
+#target{color:#ffdc92}
+.clock-track{height:5px;margin:0 0 14px;background:#292648;border-radius:8px;overflow:hidden}
+.clock-track span{display:block;height:100%;background:linear-gradient(90deg,#55d9c6,#a0f5e7);transform-origin:left;transition:transform .2s linear}
+.lesson{margin:14px 0;padding:12px;background:#191a36;border:1px solid #5b5582;border-radius:16px}
+.lesson p{margin:0 0 8px}
+.lesson .actions{align-items:center}
+.lesson button{min-width:48px;background:#37376b}
+.lesson button[aria-pressed=true]{background:#9ff5e4;color:#092e39}
+#lesson-status{min-height:1.5em;margin:8px 0 0}
+.primary{background:linear-gradient(135deg,#ffe2a4,#ffc16b);box-shadow:0 4px 18px #ffc16b30}
+@media(prefers-reduced-motion:reduce){.tile,.clock-track span{transition:none}}
+</style>
+<main>
+<div class="muted" id="edition"></div>
+<h1>Orbit Relay</h1>
+<p class="muted">Tap touching numbers that add up to the target. Diagonals count.</p>
+<section class="lesson" id="lesson" aria-label="Untimed practice example">
+<p><strong>Try it.</strong> Match the target of 10.</p>
+<div class="actions"><button id="example-four" aria-pressed="false">4</button><span>+</span><button id="example-six" aria-pressed="false">6</button></div>
+<p id="lesson-status" class="muted" role="status">Tap both numbers. The timer starts when you choose a game mode.</p>
+</section>
+<div class="stats"><div>Target<strong id="target">—</strong></div><div>Sum<strong id="sum">0</strong></div><div>Score<strong id="score">0</strong></div><div>Time<strong id="time">60</strong></div></div>
+<div class="clock-track" aria-hidden="true"><span id="clock-bar"></span></div>
+<div id="board" class="grid" role="group" aria-label="Puzzle board" hidden></div>
+<p class="message" id="message" role="status">Start the daily puzzle or practice on a random board.</p>
+<div class="actions"><button class="primary" id="daily">Daily puzzle</button><button id="practice">Practice</button><button id="clear" disabled>Clear chain</button><button id="share" disabled>Share score</button></div>
+<p class="muted" id="best"></p>
+</main>
+<script>
+'use strict';
+const get = id => document.getElementById(id);
+const day = new Date().toISOString().slice(0, 10);
+const key = `orbit-relay:${day}`;
+const tiles = [];
+let numbers = Array(16).fill(0), chain = [], score = 0, target = 0;
+let rng, deadline = 0, timer, mode = 'daily', result = '';
+function bestScore() {
+  try { return Number(localStorage.getItem(key)) || 0; } catch { return 0; }
+}
+function updateBest() { get('best').textContent = `Daily best on this device · ${bestScore()}`; }
+function randomSource(seed) {
+  return () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+}
+function neighbors(first, second) {
+  return first !== second && Math.abs(first % 4 - second % 4) <= 1 &&
+    Math.abs(Math.floor(first / 4) - Math.floor(second / 4)) <= 1;
+}
+function round() {
+  numbers = numbers.map(() => 1 + Math.floor(rng() * 9));
+  const first = Math.floor(rng() * 16);
+  const near = numbers.map((_, index) => index).filter(index => neighbors(index, first));
+  target = numbers[first] + numbers[near[Math.floor(rng() * near.length)]];
+  chain = [];
+  render();
+}
+function sum() { return chain.reduce((total, index) => total + numbers[index], 0); }
+function render() {
+  tiles.forEach((tile, index) => {
+    tile.textContent = target ? numbers[index] : '·';
+    tile.disabled = !deadline;
+    tile.setAttribute('aria-pressed', chain.includes(index));
+    tile.setAttribute('aria-label', `Row ${1 + Math.floor(index / 4)}, column ${1 + index % 4}, ${tile.textContent}`);
+  });
+  get('target').textContent = target || '—';
+  get('sum').textContent = sum();
+  get('score').textContent = score;
+  get('clear').disabled = chain.length === 0 || !deadline;
+}
+function finish() {
+  clearInterval(timer);
+  deadline = 0;
+  if (mode === 'daily' && score > bestScore()) {
+    try { localStorage.setItem(key, String(score)); } catch {}
+  }
+  updateBest();
+  result = `Orbit Relay ${mode === 'daily' ? `daily puzzle · ${day}` : 'practice'} — ${score} ${score === 1 ? 'relay' : 'relays'} in 60 seconds.`;
+  get('time').textContent = '0';
+  get('clock-bar').style.transform = 'scaleX(0)';
+  get('message').textContent = result;
+  get('share').disabled = false;
+  render();
+}
+function tick() {
+  const remaining = Math.ceil((deadline - performance.now()) / 1000);
+  if (remaining <= 0) finish();
+  else {
+    get('time').textContent = remaining;
+    get('clock-bar').style.transform = `scaleX(${remaining / 60})`;
+  }
+}
+function start(nextMode) {
+  clearInterval(timer);
+  mode = nextMode;
+  get('lesson').hidden = true;
+  get('board').hidden = false;
+  score = 0;
+  rng = randomSource(mode === 'daily' ? Number(day.replaceAll('-', '')) : Math.floor(Math.random() * 4294967296));
+  deadline = performance.now() + 60000;
+  get('share').disabled = true;
+  get('message').textContent = 'Tap numbers that touch to match the target.';
+  round();
+  tick();
+  timer = setInterval(tick, 150);
+}
+function select(index) {
+  if (!deadline) return;
+  if (performance.now() >= deadline) { finish(); return; }
+  const last = chain.at(-1);
+  if (index === last) chain.pop();
+  else if (chain.includes(index) || (chain.length && !neighbors(last, index))) {
+    get('message').textContent = 'Choose an unused tile touching the last tile.';
+    return;
+  } else chain.push(index);
+  if (sum() === target) {
+    score++;
+    get('message').textContent = `Relay ${score} complete. New board!`;
+    round();
+  } else {
+    get('message').textContent = sum() > target ? 'Over the target. Tap the last tile to undo or clear the chain.' : 'Match the target.';
+    render();
+  }
+}
+for (let index = 0; index < 16; index++) {
+  const tile = document.createElement('button');
+  tile.className = 'tile';
+  tile.addEventListener('click', () => select(index));
+  tiles.push(tile);
+  get('board').append(tile);
+}
+get('edition').textContent = `Daily puzzle · ${day}`;
+const example = [[get('example-four'), 4], [get('example-six'), 6]];
+let exampleSum = 0;
+for (const [button, value] of example) {
+  button.onclick = () => {
+    const pressed = button.getAttribute('aria-pressed') === 'true';
+    button.setAttribute('aria-pressed', String(!pressed));
+    exampleSum += pressed ? -value : value;
+    get('lesson-status').textContent = exampleSum === 10
+      ? '4 + 6 = 10. You matched the target! Try the Daily puzzle.'
+      : `Sum ${exampleSum}. Tap both numbers to make 10.`;
+  };
+}
+get('daily').onclick = () => start('daily');
+get('practice').onclick = () => start('practice');
+get('clear').onclick = () => { chain = []; get('message').textContent = 'Chain cleared.'; render(); };
+get('share').onclick = async () => {
+  try {
+    if (navigator.share) await navigator.share({text: result});
+    else { await navigator.clipboard.writeText(result); get('message').textContent = 'Score copied.'; }
+  } catch (error) {
+    if (error.name !== 'AbortError') window.prompt('Copy your score', result);
+  }
+};
+updateBest();
+render();
+</script>
+</html>
